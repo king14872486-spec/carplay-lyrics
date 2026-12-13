@@ -12,13 +12,47 @@ jobs:
           mkdir -p Sources
           cat > Sources/App.swift <<'EOF'
           import SwiftUI
+          import MediaPlayer
 
           @main
           struct CarLyricsApp: App {
               var body: some Scene {
-                  WindowGroup {
-                      Text("歌詞 app 測試成功！").font(.title)
+                  WindowGroup { ContentView() }
+              }
+          }
+
+          struct ContentView: View {
+              @State private var status = MPMediaLibrary.authorizationStatus()
+
+              var body: some View {
+                  TimelineView(.periodic(from: .now, by: 1)) { _ in
+                      VStack(spacing: 16) {
+                          if status == .authorized {
+                              let player = MPMusicPlayerController.systemMusicPlayer
+                              if let song = player.nowPlayingItem {
+                                  Text(song.title ?? "未知歌名").font(.title).bold()
+                                  Text(song.artist ?? "未知歌手").font(.title3)
+                                  Text("已播放 \(clock(player.currentPlaybackTime))")
+                                      .monospacedDigit()
+                              } else {
+                                  Text("請到「音樂」app 播一首歌")
+                              }
+                          } else {
+                              Text("請允許取用 Apple Music")
+                          }
+                      }
+                      .multilineTextAlignment(.center)
+                      .padding()
                   }
+                  .task {
+                      status = await MPMediaLibrary.requestAuthorization()
+                  }
+              }
+
+              func clock(_ seconds: Double) -> String {
+                  guard seconds.isFinite else { return "0:00" }
+                  let total = Int(seconds)
+                  return String(format: "%d:%02d", total / 60, total % 60)
               }
           }
           EOF
@@ -37,6 +71,7 @@ jobs:
                 base:
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  INFOPLIST_KEY_NSAppleMusicUsageDescription: "讀取正在播放的歌曲，用來顯示歌詞"
                   MARKETING_VERSION: "1.0"
                   CURRENT_PROJECT_VERSION: 1
           EOF

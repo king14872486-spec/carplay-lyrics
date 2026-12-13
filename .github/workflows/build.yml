@@ -21,38 +21,104 @@ jobs:
               }
           }
 
+          struct Track: Decodable {
+              let duration: Double?
+              let syncedLyrics: String?
+          }
+
+          struct Line {
+              let time: Double
+              let text: String
+          }
+
           struct ContentView: View {
-              @State private var status = MPMediaLibrary.authorizationStatus()
+              @State private var title = ""
+              @State private var artist = ""
+              @State private var current = "請到「音樂」app 播一首歌"
+              @State private var upcoming = ""
 
               var body: some View {
-                  TimelineView(.periodic(from: .now, by: 1)) { _ in
-                      VStack(spacing: 16) {
-                          if status == .authorized {
-                              let player = MPMusicPlayerController.systemMusicPlayer
-                              if let song = player.nowPlayingItem {
-                                  Text(song.title ?? "未知歌名").font(.title).bold()
-                                  Text(song.artist ?? "未知歌手").font(.title3)
-                                  Text("已播放 \(clock(player.currentPlaybackTime))")
-                                      .monospacedDigit()
+                  VStack(spacing: 24) {
+                      Text(title).font(.title2).bold()
+                      Text(artist).foregroundStyle(.secondary)
+                      Text(current).font(.largeTitle).bold()
+                      Text(upcoming).font(.title3).foregroundStyle(.secondary)
+                  }
+                  .multilineTextAlignment(.center)
+                  .padding()
+                  .task { await run() }
+              }
+
+              func run() async {
+                  guard await MPMediaLibrary.requestAuthorization() == .authorized else {
+                      current = "請到設定允許取用 Apple Music"
+                      return
+                  }
+                  let player = MPMusicPlayerController.systemMusicPlayer
+                  var key = ""
+                  var lines: [Line] = []
+                  while !Task.isCancelled {
+                      if let song = player.nowPlayingItem {
+                          let name = song.title ?? ""
+                          let singer = song.artist ?? ""
+                          if key != name + singer {
+                              key = name + singer
+                              title = name
+                              artist = singer
+                              lines = []
+                              current = "找歌詞中…"
+                              upcoming = ""
+                              if let found = await fetch(name, singer, song.playbackDuration) {
+                                  lines = found
+                                  if lines.isEmpty { current = "找不到這首歌的同步歌詞" }
                               } else {
-                                  Text("請到「音樂」app 播一首歌")
+                                  current = "網路錯誤，稍後重試"
+                                  key = ""
+                                  try? await Task.sleep(for: .seconds(3))
                               }
-                          } else {
-                              Text("請允許取用 Apple Music")
+                          }
+                          if !lines.isEmpty {
+                              let now = player.currentPlaybackTime
+                              let index = lines.lastIndex { $0.time <= now }
+                              let text = index.map { lines[$0].text } ?? ""
+                              current = text.isEmpty ? "♪" : text
+                              let after = (index ?? -1) + 1
+                              upcoming = after < lines.count ? lines[after].text : ""
                           }
                       }
-                      .multilineTextAlignment(.center)
-                      .padding()
-                  }
-                  .task {
-                      status = await MPMediaLibrary.requestAuthorization()
+                      try? await Task.sleep(for: .milliseconds(300))
                   }
               }
 
-              func clock(_ seconds: Double) -> String {
-                  guard seconds.isFinite else { return "0:00" }
-                  let total = Int(seconds)
-                  return String(format: "%d:%02d", total / 60, total % 60)
+              func fetch(_ name: String, _ singer: String, _ length: Double) async -> [Line]? {
+                  var parts = URLComponents(string: "https://lrclib.net/api/search")!
+                  parts.queryItems = [
+                      URLQueryItem(name: "track_name", value: name),
+                      URLQueryItem(name: "artist_name", value: singer)
+                  ]
+                  do {
+                      let (data, _) = try await URLSession.shared.data(from: parts.url!)
+                      let tracks = try JSONDecoder().decode([Track].self, from: data)
+                      let best = tracks
+                          .filter { $0.syncedLyrics != nil }
+                          .min { abs(($0.duration ?? 0) - length) < abs(($1.duration ?? 0) - length) }
+                      return parse(best?.syncedLyrics ?? "")
+                  } catch {
+                      return nil
+                  }
+              }
+
+              func parse(_ lrc: String) -> [Line] {
+                  lrc.split(separator: "\n").compactMap { row -> Line? in
+                      let pieces = row.split(separator: "]", maxSplits: 1, omittingEmptySubsequences: false)
+                      guard pieces.count == 2 else { return nil }
+                      let stamp = pieces[0].dropFirst().split(separator: ":")
+                      guard stamp.count == 2,
+                            let minutes = Double(stamp[0]),
+                            let seconds = Double(stamp[1]) else { return nil }
+                      return Line(time: minutes * 60 + seconds,
+                                  text: pieces[1].trimmingCharacters(in: .whitespaces))
+                  }
               }
           }
           EOF

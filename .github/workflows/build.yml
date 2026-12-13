@@ -132,21 +132,54 @@ jobs:
               }
 
               func fetch(_ name: String, _ singer: String, _ length: Double) async -> [Line]? {
-                  var parts = URLComponents(string: "https://lrclib.net/api/search")!
-                  parts.queryItems = [
-                      URLQueryItem(name: "track_name", value: name),
-                      URLQueryItem(name: "artist_name", value: singer)
-                  ]
+                  let trimmed = name.replacingOccurrences(of: "\\s*[(（\\[【].*", with: "", options: .regularExpression)
+                  let base = trimmed.isEmpty ? name : trimmed
+                  var seen = Set<String>()
+                  let titles = [base, convert(base, "Hant-Hans"), convert(base, "Hans-Hant")]
+                      .filter { seen.insert($0).inserted }
                   do {
-                      let (data, _) = try await URLSession.shared.data(from: parts.url!)
-                      let tracks = try JSONDecoder().decode([Track].self, from: data)
-                      let best = tracks
-                          .filter { $0.syncedLyrics != nil }
-                          .min { abs(($0.duration ?? 0) - length) < abs(($1.duration ?? 0) - length) }
-                      return parse(best?.syncedLyrics ?? "")
+                      // 第一輪：歌名＋歌手
+                      for title in titles {
+                          let tracks = try await search([
+                              URLQueryItem(name: "track_name", value: title),
+                              URLQueryItem(name: "artist_name", value: singer)
+                          ])
+                          if let lrc = closest(tracks, length, .infinity) { return lines(lrc) }
+                      }
+                      // 第二輪：只用歌名，長度要相差 3 秒內
+                      for title in titles {
+                          let tracks = try await search([URLQueryItem(name: "q", value: title)])
+                          if let lrc = closest(tracks, length, 3) { return lines(lrc) }
+                      }
+                      return []
                   } catch {
                       return nil
                   }
+              }
+
+              func search(_ items: [URLQueryItem]) async throws -> [Track] {
+                  var parts = URLComponents(string: "https://lrclib.net/api/search")!
+                  parts.queryItems = items
+                  let (data, _) = try await URLSession.shared.data(from: parts.url!)
+                  return try JSONDecoder().decode([Track].self, from: data)
+              }
+
+              func closest(_ tracks: [Track], _ length: Double, _ limit: Double) -> String? {
+                  let best = tracks
+                      .filter { !($0.syncedLyrics ?? "").isEmpty }
+                      .min { abs(($0.duration ?? 0) - length) < abs(($1.duration ?? 0) - length) }
+                  guard let best, abs((best.duration ?? 0) - length) <= limit else { return nil }
+                  return best.syncedLyrics
+              }
+
+              func convert(_ text: String, _ id: String) -> String {
+                  text.applyingTransform(StringTransform(id), reverse: false) ?? text
+              }
+
+              // 沒有日文假名時，把歌詞轉成繁體
+              func lines(_ lrc: String) -> [Line] {
+                  let japanese = lrc.range(of: "[ぁ-ヿ]", options: .regularExpression) != nil
+                  return parse(japanese ? lrc : convert(lrc, "Hans-Hant"))
               }
 
               func parse(_ lrc: String) -> [Line] {
